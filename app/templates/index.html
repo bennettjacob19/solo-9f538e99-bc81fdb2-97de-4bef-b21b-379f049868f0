@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS-SD 联调台 · 双网同名打印机发现</title>
+<style>
+  :root {
+    --bg:#0f172a; --panel:#1e293b; --line:#334155; --text:#e2e8f0;
+    --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444;
+    --accent:#38bdf8;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.6 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--text); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  .qtype { color:var(--accent); font-family:ui-monospace,monospace; }
+  button { background:var(--accent); color:#082f49; border:0; border-radius:6px;
+           padding:6px 12px; font-weight:600; cursor:pointer; }
+  button.secondary { background:var(--line); color:var(--text); }
+  button.danger { background:var(--bad); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { padding:20px 24px; display:grid; gap:20px;
+         grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line);
+          border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 4px; font-size:16px; display:flex; gap:8px; align-items:center; }
+  .meta { color:var(--muted); font-size:12px; margin-bottom:12px;
+          font-family:ui-monospace,monospace; }
+  .svc { border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:10px; }
+  .svc .name { font-weight:700; word-break:break-all; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; }
+  .badge.ready { background:rgba(34,197,94,.15); color:var(--ok); }
+  .badge.pending { background:rgba(245,158,11,.15); color:var(--warn); }
+  .badge.gone { background:rgba(239,68,68,.15); color:var(--bad); }
+  .addr { font-family:ui-monospace,monospace; font-size:15px; margin:6px 0; }
+  .fallback { color:var(--warn); font-size:12px; }
+  table.records { width:100%; border-collapse:collapse; margin-top:8px; font-size:12px; }
+  table.records th, table.records td { border-bottom:1px solid var(--line);
+        padding:4px 6px; text-align:left; font-family:ui-monospace,monospace; }
+  table.records th { color:var(--muted); font-weight:500; }
+  .dead { color:var(--bad); }
+  .stats { display:flex; flex-wrap:wrap; gap:10px; color:var(--muted); font-size:12px;
+           margin:10px 0; }
+  .stats span b { color:var(--text); }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .actions input { background:#0b1220; border:1px solid var(--line); color:var(--text);
+        border-radius:6px; padding:6px 8px; width:130px; font-family:ui-monospace,monospace; }
+  .empty { color:var(--muted); padding:14px 0; }
+  .toast { position:fixed; right:20px; bottom:20px; background:var(--panel);
+        border:1px solid var(--line); border-radius:8px; padding:10px 14px;
+        opacity:0; transition:opacity .2s; max-width:360px; }
+  .toast.show { opacity:1; }
+  .err { color:var(--bad); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DNS-SD 联调台</h1>
+  <span class="qtype">查询类型: {{ service_type }}</span>
+  <button onclick="queryAll()">立即查询两路</button>
+  <span class="meta" id="clock"></span>
+</header>
+<main>
+{% for route in routes %}
+<section class="card" id="card-{{ route.id }}">
+  <h2>网络 <span class="qtype">{{ route.id }}</span>
+      <span id="badge-{{ route.id }}"></span></h2>
+  <div class="meta">本机绑定 {{ route.local }}:5353 → 对端 {{ route.peer }}:5353 · 控制口 {{ route.control_port }}</div>
+  <div id="services-{{ route.id }}"><div class="empty">等待发现…</div></div>
+  <div class="stats" id="stats-{{ route.id }}"></div>
+  <div class="actions">
+    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'announce', split:true})">触发分包宣告</button>
+    <button class="secondary" onclick="changeAddr('{{ route.id }}', false)">换址（保留旧记录）</button>
+    <button class="secondary" onclick="changeAddr('{{ route.id }}', true)">换址（cache-flush）</button>
+    <button class="danger" onclick="cmd('{{ route.id }}', {command:'goodbye'})">发告别 TTL=0</button>
+    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'silence'})">静默样例</button>
+    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'speak'})">恢复样例</button>
+  </div>
+  <div class="actions">
+    <input id="addr-{{ route.id }}" placeholder="新地址 如 10.10.9.9">
+    <input id="port-{{ route.id }}" placeholder="新端口(可选)">
+    <button class="secondary" onclick="queryOne('{{ route.id }}')">只查此路</button>
+  </div>
+</section>
+{% endfor %}
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const TYPE_LABEL = {ready:'地址齐全', pending:'等待 A 记录', gone:'已撤下'};
+function toast(msg, isErr) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.borderColor = isErr ? 'var(--bad)' : 'var(--line)';
+  t.classList.add('show');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove('show'), 3500);
+}
+async function post(url, body) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
+                              body: JSON.stringify(body || {})});
+  return r.json();
+}
+async function queryAll() {
+  const j = await post('/api/query');
+  toast('已向 ' + j.queried.join('、') + ' 发送查询');
+}
+async function queryOne(id) {
+  const j = await post('/api/query?route=' + id);
+  toast('已查询 ' + j.queried.join('、'));
+}
+async function cmd(id, body) {
+  const j = await post('/api/command/' + id, body);
+  toast((j.ok ? '命令已执行: ' : '失败: ') + JSON.stringify(j), !j.ok);
+}
+async function changeAddr(id, flush) {
+  const addr = document.getElementById('addr-' + id).value.trim();
+  const portRaw = document.getElementById('port-' + id).value.trim();
+  if (!addr) { toast('请先填写新地址', true); return; }
+  // A relocation always carries a fresh SRV target host name: that is what
+  // opens the "new SRV known, target A missing" window in the cache.
+  const target = 'printer-' + addr.replace(/\./g, '-') + '._ipp._tcp.local';
+  const body = {command: flush ? 'change' : 'change_noflush',
+                address: addr, target: target};
+  if (portRaw) body.port = Number(portRaw);
+  const j = await post('/api/command/' + id, body);
+  toast((j.ok ? '换址: ' : '失败: ') + JSON.stringify(j), !j.ok);
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function renderRoute(route) {
+  const svcEl = document.getElementById('services-' + route.route_id);
+  const badge = document.getElementById('badge-' + route.route_id);
+  if (!route.services.length) {
+    svcEl.innerHTML = '<div class="empty">本路暂无有效服务（PTR 已告别或过期）</div>';
+    badge.innerHTML = '<span class="badge gone">无服务</span>';
+  } else {
+    badge.innerHTML = '<span class="badge ready">' + route.services.length + ' 个实例</span>';
+    svcEl.innerHTML = route.services.map(s => {
+      const fb = s.fallback ? `<div class="fallback">新 SRV 已到、目标 A 未齐，暂显示旧地址 ${esc(s.fallback.address)}:${s.fallback.port}（旧记录仍有效）</div>` : '';
+      const addr = s.status === 'ready'
+        ? `<div class="addr">ipp://${esc(s.address)}:${s.port} → ${esc(s.target)}</div>`
+        : (s.fallback
+           ? `<div class="addr">ipp://${esc(s.fallback.address)}:${s.fallback.port} <span class="badge pending">旧地址续命</span></div>`
+           : `<div class="addr">地址未拼齐（已知 SRV 目标: ${esc(s.target || '—')}）</div>`);
+      const rows = (s.records || []).map(r =>
+        `<tr class="${r.alive ? '' : 'dead'}"><td>${esc(r.type)}</td><td>${esc(r.name)}</td>
+         <td>${esc(r.rdata)}</td><td>TTL ${r.ttl}</td><td>${r.expires_in}s</td>
+         <td>${r.flush ? 'CF' : ''}</td><td>${r.alive ? '有效' : '过期'}</td></tr>`).join('');
+      return `<div class="svc">
+        <div class="name">${esc(s.instance)}
+          <span class="badge ${s.status}">${TYPE_LABEL[s.status] || s.status}</span></div>
+        ${addr}${fb}
+        <table class="records"><tr><th>类型</th><th>名字</th><th>rdata</th><th>TTL</th><th>剩余</th><th>标记</th><th>状态</th></tr>${rows}</table>
+      </div>`;
+    }).join('');
+  }
+  const st = route.stats;
+  document.getElementById('stats-' + route.route_id).innerHTML =
+    `<span>收包 <b>${st.rx_packets}</b></span><span>收记录 <b>${st.rx_records}</b></span>
+     <span>查询 <b>${st.tx_queries}</b></span><span>告别 <b>${st.goodbyes}</b></span>
+     <span>flush <b>${st.flushes}</b></span>
+     <span>最近收包 <b>${st.last_packet_ago === null ? '—' : st.last_packet_ago.toFixed(1) + 's'}</b></span>`
+    + (st.last_error ? `<span class="err">错误: ${esc(st.last_error)}</span>` : '');
+}
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    const j = await r.json();
+    document.getElementById('clock').textContent =
+      '服务类型 ' + j.service_type + ' · 刷新于 ' + new Date().toLocaleTimeString();
+    j.routes.forEach(renderRoute);
+  } catch (e) {
+    toast('状态获取失败: ' + e, true);
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+# Two emulated networks.  The web container has one socket on each subnet;
+# each sample lives on exactly one subnet, so records can never cross routes.
+services:
+  web:
+    build: .
+    environment:
+      MODE: web
+      ROUTES: >-
+        [
+          {"id":"net1","local":"172.20.1.10","peer":"172.20.1.20","control_port":5354},
+          {"id":"net2","local":"172.20.2.10","peer":"172.20.2.20","control_port":5354}
+        ]
+    ports:
+      - "8000:8000"
+    networks:
+      net1:
+        ipv4_address: 172.20.1.10
+      net2:
+        ipv4_address: 172.20.2.10
+
+  sample1:
+    build: .
+    environment:
+      MODE: sample
+      ROUTE_ID: net1
+      BIND_ADDR: 172.20.1.20
+      PEER_ADDR: 172.20.1.10
+      INSTANCE: Office-Printer._ipp._tcp.local
+      PRINTER_ADDR: 10.10.1.20
+      PRINTER_PORT: "631"
+      RECORD_TTL: "30"
+      PACKET_GAP: "0.8"
+    networks:
+      net1:
+        ipv4_address: 172.20.1.20
+
+  sample2:
+    build: .
+    environment:
+      MODE: sample
+      ROUTE_ID: net2
+      BIND_ADDR: 172.20.2.20
+      PEER_ADDR: 172.20.2.10
+      INSTANCE: Office-Printer._ipp._tcp.local
+      PRINTER_ADDR: 10.20.2.20
+      PRINTER_PORT: "631"
+      RECORD_TTL: "30"
+      PACKET_GAP: "0.8"
+    networks:
+      net2:
+        ipv4_address: 172.20.2.20
+
+networks:
+  net1:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.1.0/24
+  net2:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.2.0/24
