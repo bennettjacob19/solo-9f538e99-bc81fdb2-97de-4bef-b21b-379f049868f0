@@ -67,6 +67,7 @@ class Record:
     txt: list = field(default_factory=list)
     expires_at: float = 0.0   # wall-clock expiry, filled in by the engine
     updated_at: float = 0.0
+    source: str = ""          # sender IP this record arrived from (per-route)
 
     @property
     def type_name(self) -> str:
@@ -273,6 +274,34 @@ def encode_query(questions: list[Question], qid: int = 0) -> bytes:
     w.pack("!6H", qid, 0, len(questions), 0, 0, 0)
     for q in questions:
         w.write_question(q)
+    return bytes(w.buf)
+
+
+def build_srv_rdata(port: int, target: str, priority: int = 0,
+                    weight: int = 0) -> bytes:
+    """Raw SRV rdata on the wire; used as the RFC 6762 tie-break token."""
+    w = _Writer()
+    w.pack("!HHH", priority, weight, port)
+    w.write_name(target)
+    return bytes(w.buf)
+
+
+def encode_probe(candidate: str, srv_rdata_blob: bytes,
+                 qid: int = 0) -> bytes:
+    """RFC 6762 §8.1 probe for a candidate service instance name.
+
+    The question section asks for SRV (and TXT) of the candidate; the
+    authority section carries the *proposed* SRV RR with class ANY and
+    TTL 0.  Its rdata bytes are what peers compare in the §8.2 tie-break.
+    """
+    candidate = norm_name(candidate)
+    w = _Writer()
+    w.pack("!6H", qid, 0, 2, 0, 1, 0)
+    w.write_question(Question(candidate, TYPE_SRV))
+    w.write_question(Question(candidate, TYPE_TXT))
+    w.write_name(candidate)
+    w.pack("!HHIH", TYPE_SRV, 255, 0, len(srv_rdata_blob))  # class ANY
+    w.buf.extend(srv_rdata_blob)
     return bytes(w.buf)
 
 

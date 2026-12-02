@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DNS-SD 联调台 · 双网同名打印机发现</title>
+<title>DNS-SD 联调台 · 双网打印机改名（探名仲裁）</title>
 <style>
   :root {
     --bg:#0f172a; --panel:#1e293b; --line:#334155; --text:#e2e8f0;
@@ -23,18 +23,23 @@
   button.danger { background:var(--bad); color:#fff; }
   button:disabled { opacity:.5; cursor:default; }
   main { padding:20px 24px; display:grid; gap:20px;
-         grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); }
+         grid-template-columns:repeat(auto-fit,minmax(440px,1fr)); }
   .card { background:var(--panel); border:1px solid var(--line);
           border-radius:12px; padding:16px; }
   .card h2 { margin:0 0 4px; font-size:16px; display:flex; gap:8px; align-items:center; }
   .meta { color:var(--muted); font-size:12px; margin-bottom:12px;
           font-family:ui-monospace,monospace; }
+  .peers { font-size:12px; color:var(--muted); margin-bottom:10px;
+           font-family:ui-monospace,monospace; }
   .svc { border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:10px; }
   .svc .name { font-weight:700; word-break:break-all; }
   .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; }
   .badge.ready { background:rgba(34,197,94,.15); color:var(--ok); }
   .badge.pending { background:rgba(245,158,11,.15); color:var(--warn); }
   .badge.gone { background:rgba(239,68,68,.15); color:var(--bad); }
+  .badge.probing { background:rgba(56,189,248,.15); color:var(--accent); }
+  .badge.conflict { background:rgba(239,68,68,.15); color:var(--bad); }
+  .badge.renamed { background:rgba(34,197,94,.15); color:var(--ok); }
   .addr { font-family:ui-monospace,monospace; font-size:15px; margin:6px 0; }
   .fallback { color:var(--warn); font-size:12px; }
   table.records { width:100%; border-collapse:collapse; margin-top:8px; font-size:12px; }
@@ -47,19 +52,27 @@
   .stats span b { color:var(--text); }
   .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
   .actions input { background:#0b1220; border:1px solid var(--line); color:var(--text);
-        border-radius:6px; padding:6px 8px; width:130px; font-family:ui-monospace,monospace; }
+        border-radius:6px; padding:6px 8px; width:150px; font-family:ui-monospace,monospace; }
+  .renamebox { border-top:1px dashed var(--line); margin-top:10px; padding-top:10px; }
+  .renamebox input { flex:1; min-width:200px; }
+  .rename-result { font-size:12px; margin-top:6px; font-family:ui-monospace,monospace;
+        word-break:break-all; }
+  .rename-result.ok { color:var(--ok); }
+  .rename-result.bad { color:var(--bad); }
+  .rename-result.info { color:var(--accent); }
   .empty { color:var(--muted); padding:14px 0; }
   .toast { position:fixed; right:20px; bottom:20px; background:var(--panel);
         border:1px solid var(--line); border-radius:8px; padding:10px 14px;
-        opacity:0; transition:opacity .2s; max-width:360px; }
+        opacity:0; transition:opacity .2s; max-width:420px; }
   .toast.show { opacity:1; }
   .err { color:var(--bad); font-size:12px; }
+  .src { font-size:12px; color:var(--muted); font-family:ui-monospace,monospace; }
 </style>
 </head>
 <body>
 <header>
-  <h1>DNS-SD 联调台</h1>
-  <span class="qtype">查询类型: {{ service_type }}</span>
+  <h1>DNS-SD 联调台 · 打印机改名</h1>
+  <span class="qtype">服务类型: {{ service_type }}</span>
   <button onclick="queryAll()">立即查询两路</button>
   <span class="meta" id="clock"></span>
 </header>
@@ -68,20 +81,16 @@
 <section class="card" id="card-{{ route.id }}">
   <h2>网络 <span class="qtype">{{ route.id }}</span>
       <span id="badge-{{ route.id }}"></span></h2>
-  <div class="meta">本机绑定 {{ route.local }}:5353 → 对端 {{ route.peer }}:5353 · 控制口 {{ route.control_port }}</div>
+  <div class="meta">本机绑定 {{ route.local }}:5353 · 控制口 {{ route.control_port }}</div>
+  <div class="peers" id="peers-{{ route.id }}"></div>
   <div id="services-{{ route.id }}"><div class="empty">等待发现…</div></div>
+  <div id="rename-results-{{ route.id }}"></div>
   <div class="stats" id="stats-{{ route.id }}"></div>
   <div class="actions">
-    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'announce', split:true})">触发分包宣告</button>
-    <button class="secondary" onclick="changeAddr('{{ route.id }}', false)">换址（保留旧记录）</button>
-    <button class="secondary" onclick="changeAddr('{{ route.id }}', true)">换址（cache-flush）</button>
-    <button class="danger" onclick="cmd('{{ route.id }}', {command:'goodbye'})">发告别 TTL=0</button>
-    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'silence'})">静默样例</button>
-    <button class="secondary" onclick="cmd('{{ route.id }}', {command:'speak'})">恢复样例</button>
-  </div>
-  <div class="actions">
-    <input id="addr-{{ route.id }}" placeholder="新地址 如 10.10.9.9">
-    <input id="port-{{ route.id }}" placeholder="新端口(可选)">
+    <button class="secondary" onclick="cmd('{{ route.id }}', null, {command:'announce', split:true})">触发分包宣告</button>
+    <button class="danger" onclick="cmd('{{ route.id }}', null, {command:'goodbye'})">发告别 TTL=0</button>
+    <button class="secondary" onclick="cmd('{{ route.id }}', null, {command:'silence'})">静默样例</button>
+    <button class="secondary" onclick="cmd('{{ route.id }}', null, {command:'speak'})">恢复样例</button>
     <button class="secondary" onclick="queryOne('{{ route.id }}')">只查此路</button>
   </div>
 </section>
@@ -90,6 +99,11 @@
 <div class="toast" id="toast"></div>
 <script>
 const TYPE_LABEL = {ready:'地址齐全', pending:'等待 A 记录', gone:'已撤下'};
+// In-flight rename jobs: key "route/peer", polled until a terminal phase.
+const renameJobs = {};
+// Last result per device, rendered into the card and kept across refreshes.
+const renameResults = {};
+
 function toast(msg, isErr) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -103,6 +117,10 @@ async function post(url, body) {
                               body: JSON.stringify(body || {})});
   return r.json();
 }
+async function get(url) {
+  const r = await fetch(url);
+  return r.json();
+}
 async function queryAll() {
   const j = await post('/api/query');
   toast('已向 ' + j.queried.join('、') + ' 发送查询');
@@ -111,22 +129,69 @@ async function queryOne(id) {
   const j = await post('/api/query?route=' + id);
   toast('已查询 ' + j.queried.join('、'));
 }
-async function cmd(id, body) {
-  const j = await post('/api/command/' + id, body);
+async function cmd(id, peer, body) {
+  const url = '/api/command/' + id + (peer ? ('?peer=' + encodeURIComponent(peer)) : '');
+  const j = await post(url, body);
   toast((j.ok ? '命令已执行: ' : '失败: ') + JSON.stringify(j), !j.ok);
+  return j;
 }
-async function changeAddr(id, flush) {
-  const addr = document.getElementById('addr-' + id).value.trim();
-  const portRaw = document.getElementById('port-' + id).value.trim();
-  if (!addr) { toast('请先填写新地址', true); return; }
-  // A relocation always carries a fresh SRV target host name: that is what
-  // opens the "new SRV known, target A missing" window in the cache.
-  const target = 'printer-' + addr.replace(/\./g, '-') + '._ipp._tcp.local';
-  const body = {command: flush ? 'change' : 'change_noflush',
-                address: addr, target: target};
-  if (portRaw) body.port = Number(portRaw);
-  const j = await post('/api/command/' + id, body);
-  toast((j.ok ? '换址: ' : '失败: ') + JSON.stringify(j), !j.ok);
+// Submit a rename request for one discovered printer.
+async function renameSvc(routeId, peer, instInputId) {
+  const input = document.getElementById(instInputId);
+  const name = input.value.trim();
+  if (!name) { toast('请先填写 DNS-SD 新实例名', true); return; }
+  const key = routeId + '/' + peer;
+  const j = await cmd(routeId, peer, {command:'rename', name: name});
+  if (!j.ok) {
+    renameResults[key] = {cls:'bad', text:'改名被拒（' + name + '）: ' +
+        (j.reason || j.error || JSON.stringify(j)) + (j.src ? '，占用方 ' + j.src : '')};
+    renderRenameResults(routeId);
+    return;
+  }
+  renameJobs[key] = {candidate: name, started: Date.now()};
+  renameResults[key] = {cls:'info', text:'探名中… 候选名 ' + name + '（原名照常应答）'};
+  renderRenameResults(routeId);
+}
+function renderRenameResults(routeId) {
+  const el = document.getElementById('rename-results-' + routeId);
+  const keys = Object.keys(renameResults).filter(k => k.startsWith(routeId + '/'));
+  if (!keys.length) { el.innerHTML = ''; return; }
+  el.innerHTML = keys.map(k => {
+    const r = renameResults[k];
+    const peer = k.split('/').slice(1).join('/');
+    return `<div class="rename-result ${r.cls}">[${esc(peer)}] ${esc(r.text)}</div>`;
+  }).join('');
+}
+async function pollRenames() {
+  for (const [key, job] of Object.entries(renameJobs)) {
+    const [routeId, peer] = [key.split('/')[0], key.split('/').slice(1).join('/')];
+    let j;
+    try { j = await get('/api/rename_status/' + routeId + '?peer=' + encodeURIComponent(peer)); }
+    catch (e) { continue; }
+    const st = j.state || {};
+    if (st.phase === 'probing') {
+      renameResults[key] = {cls:'info', text:'探名中… 第 ' + (st.round || 0) +
+        '/3 轮，候选名 ' + esc(job.candidate) + '（原名照常应答）'};
+      renderRenameResults(routeId);
+    } else if (st.phase === 'conflict') {
+      renameResults[key] = {cls:'bad', text:'改名被拒：候选名 ' + esc(st.candidate) +
+        ' 已被同网设备占用' + (st.src ? '（' + esc(st.src) + '）' : '') +
+        '，设备继续使用原名。原因: ' + esc(st.reason || '')};
+      renderRenameResults(routeId);
+      delete renameJobs[key];
+      toast('争名失败: ' + peer + ' 保留原名', true);
+    } else if (st.phase === 'renamed') {
+      renameResults[key] = {cls:'ok', text:'改名成功: ' + esc(st.old_name) +
+        ' → ' + esc(st.candidate) + '，仍发布于 ' + esc(st.address) + ':' + st.port};
+      renderRenameResults(routeId);
+      delete renameJobs[key];
+      toast('改名成功: ' + peer);
+    } else if (st.phase === 'error') {
+      renameResults[key] = {cls:'bad', text:'改名出错: ' + esc(st.error || '')};
+      renderRenameResults(routeId);
+      delete renameJobs[key];
+    }
+  }
 }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, c =>
@@ -135,12 +200,14 @@ function esc(s) {
 function renderRoute(route) {
   const svcEl = document.getElementById('services-' + route.route_id);
   const badge = document.getElementById('badge-' + route.route_id);
+  document.getElementById('peers-' + route.route_id).textContent =
+      '同网设备: ' + route.peers.map(p => p.id + '(' + p.addr + ')').join('、');
   if (!route.services.length) {
     svcEl.innerHTML = '<div class="empty">本路暂无有效服务（PTR 已告别或过期）</div>';
     badge.innerHTML = '<span class="badge gone">无服务</span>';
   } else {
     badge.innerHTML = '<span class="badge ready">' + route.services.length + ' 个实例</span>';
-    svcEl.innerHTML = route.services.map(s => {
+    svcEl.innerHTML = route.services.map((s, idx) => {
       const fb = s.fallback ? `<div class="fallback">新 SRV 已到、目标 A 未齐，暂显示旧地址 ${esc(s.fallback.address)}:${s.fallback.port}（旧记录仍有效）</div>` : '';
       const addr = s.status === 'ready'
         ? `<div class="addr">ipp://${esc(s.address)}:${s.port} → ${esc(s.target)}</div>`
@@ -151,11 +218,25 @@ function renderRoute(route) {
         `<tr class="${r.alive ? '' : 'dead'}"><td>${esc(r.type)}</td><td>${esc(r.name)}</td>
          <td>${esc(r.rdata)}</td><td>TTL ${r.ttl}</td><td>${r.expires_in}s</td>
          <td>${r.flush ? 'CF' : ''}</td><td>${r.alive ? '有效' : '过期'}</td></tr>`).join('');
+      // One rename form per source device that publishes this instance.
+      const inputId = 'rn-' + route.route_id + '-' + idx;
+      const forms = (s.sources && s.sources.length
+        ? s.sources
+        : route.peers.map(p => p.addr)).map(srcAddr => {
+          const peer = (route.peers.find(p => p.addr === srcAddr) || {}).id || srcAddr;
+          return `<div class="actions renamebox">
+            <input id="${inputId}-${esc(peer)}" placeholder="DNS-SD 新实例名，如 Color-Printer">
+            <button onclick="renameSvc('${route.route_id}', '${esc(peer)}', '${inputId}-${esc(peer)}')">
+              对 ${esc(peer)} 提交改名申请</button>
+          </div>`;
+        }).join('');
       return `<div class="svc">
         <div class="name">${esc(s.instance)}
           <span class="badge ${s.status}">${TYPE_LABEL[s.status] || s.status}</span></div>
+        <div class="src">发布设备: ${esc((s.sources || []).join('、') || '—')}</div>
         ${addr}${fb}
         <table class="records"><tr><th>类型</th><th>名字</th><th>rdata</th><th>TTL</th><th>剩余</th><th>标记</th><th>状态</th></tr>${rows}</table>
+        ${forms}
       </div>`;
     }).join('');
   }
@@ -166,6 +247,7 @@ function renderRoute(route) {
      <span>flush <b>${st.flushes}</b></span>
      <span>最近收包 <b>${st.last_packet_ago === null ? '—' : st.last_packet_ago.toFixed(1) + 's'}</b></span>`
     + (st.last_error ? `<span class="err">错误: ${esc(st.last_error)}</span>` : '');
+  renderRenameResults(route.route_id);
 }
 async function refresh() {
   try {
@@ -180,6 +262,7 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 2000);
+setInterval(pollRenames, 1000);
 </script>
 </body>
 </html>

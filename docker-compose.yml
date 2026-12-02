@@ -1,5 +1,8 @@
 # Two emulated networks.  The web container has one socket on each subnet;
 # each sample lives on exactly one subnet, so records can never cross routes.
+# net1 holds two printers (same network, able to contend for one name),
+# net2 holds one printer.  PEERS lists every other device on the same
+# network so the sample can run RFC 6762 probe rounds against all of them.
 services:
   web:
     build: .
@@ -7,8 +10,15 @@ services:
       MODE: web
       ROUTES: >-
         [
-          {"id":"net1","local":"172.20.1.10","peer":"172.20.1.20","control_port":5354},
-          {"id":"net2","local":"172.20.2.10","peer":"172.20.2.20","control_port":5354}
+          {"id":"net1","local":"172.20.1.10","control_port":5354,
+           "peers":[
+             {"id":"p1","addr":"172.20.1.20","control_port":5354},
+             {"id":"p2","addr":"172.20.1.21","control_port":5354}
+           ]},
+          {"id":"net2","local":"172.20.2.10","control_port":5354,
+           "peers":[
+             {"id":"p3","addr":"172.20.2.20","control_port":5354}
+           ]}
         ]
     ports:
       - "8000:8000"
@@ -25,6 +35,7 @@ services:
       ROUTE_ID: net1
       BIND_ADDR: 172.20.1.20
       PEER_ADDR: 172.20.1.10
+      PEERS: "172.20.1.10,172.20.1.21"
       INSTANCE: Office-Printer._ipp._tcp.local
       PRINTER_ADDR: 10.10.1.20
       PRINTER_PORT: "631"
@@ -38,10 +49,28 @@ services:
     build: .
     environment:
       MODE: sample
+      ROUTE_ID: net1
+      BIND_ADDR: 172.20.1.21
+      PEER_ADDR: 172.20.1.10
+      PEERS: "172.20.1.10,172.20.1.20"
+      INSTANCE: Marketing-Printer._ipp._tcp.local
+      PRINTER_ADDR: 10.10.1.21
+      PRINTER_PORT: "631"
+      RECORD_TTL: "30"
+      PACKET_GAP: "0.8"
+    networks:
+      net1:
+        ipv4_address: 172.20.1.21
+
+  sample3:
+    build: .
+    environment:
+      MODE: sample
       ROUTE_ID: net2
       BIND_ADDR: 172.20.2.20
       PEER_ADDR: 172.20.2.10
-      INSTANCE: Office-Printer._ipp._tcp.local
+      PEERS: "172.20.2.10"
+      INSTANCE: Warehouse-Printer._ipp._tcp.local
       PRINTER_ADDR: 10.20.2.20
       PRINTER_PORT: "631"
       RECORD_TTL: "30"

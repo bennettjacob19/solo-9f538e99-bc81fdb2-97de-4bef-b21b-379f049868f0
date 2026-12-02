@@ -29,13 +29,31 @@ QUERY_TYPES = (TYPE_PTR, TYPE_SRV, TYPE_A, TYPE_TXT)
 
 
 class RouteEngine:
-    def __init__(self, route_id: str, local_addr: str, peer_addr: str,
-                 control_port: int = 5354, verbose: bool = True):
+    def __init__(self, route_id: str, local_addr: str,
+                 peer_addr: str | None = None,
+                 control_port: int = 5354, verbose: bool = True,
+                 peers: list[dict] | None = None):
+        """One engine per attached network.
+
+        ``peers`` lists every device reachable on this network, each as
+        ``{"id", "addr", "control_port"}`` — a network may hold several
+        printers that can contend for the same instance name.  The legacy
+        single-peer form (``peer_addr``) is still accepted.
+        """
         self.route_id = route_id
         self.local_addr = local_addr
-        self.peer_addr = peer_addr
         self.control_port = control_port
         self.verbose = verbose
+        if peers:
+            self.peers = [dict(p) for p in peers]
+            for p in self.peers:
+                p.setdefault("control_port", control_port)
+                p.setdefault("id", p["addr"])
+        else:
+            self.peers = [{"id": peer_addr or "peer",
+                           "addr": peer_addr,
+                           "control_port": control_port}]
+        self.peer_addr = self.peers[0]["addr"]
 
         self._sock: socket.socket | None = None
         self._lock = threading.RLock()
@@ -179,6 +197,7 @@ class RouteEngine:
                 for rec in (*msg.answers, *msg.authorities, *msg.additionals):
                     if rec.rtype not in (TYPE_PTR, TYPE_SRV, TYPE_A, TYPE_TXT):
                         continue
+                    rec.source = addr[0]
                     self.rx_records += 1
                     self._store_locked(rec, now)
 
@@ -205,8 +224,9 @@ class RouteEngine:
             for rtype in QUERY_TYPES:
                 questions.append(Question(name, rtype))
         try:
-            self._sock.sendto(encode_query(questions),
-                              (self.peer_addr, MDNS_PORT))
+            for peer in self.peers:
+                self._sock.sendto(encode_query(questions),
+                                  (peer["addr"], MDNS_PORT))
             self.tx_queries += 1
             self._attempt = 0
         except OSError as exc:  # pragma: no cover - depends on environment
@@ -217,20 +237,39 @@ class RouteEngine:
         self._wake.set()
 
     # -- control channel to the sample responder -----------------------------
-    def send_command(self, command: str, payload: dict | None = None) -> dict:
+    def send_command(self, command: str, payload: dict | None = None,
+                     peer_id: str | None = None, timeout: float = 2.0) -> dict:
         body = dict(payload or {})
         body["command"] = command
+        peer = self._resolve_peer(peer_id)
+        if peer is None:
+            return {"ok": False, "error": f"unknown peer {peer_id!r}"}
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(2.0)
+        sock.settimeout(timeout)
         try:
             sock.sendto(json.dumps(body).encode(),
-                        (self.peer_addr, self.control_port))
+                        (peer["addr"], peer["control_port"]))
             data, _ = sock.recvfrom(4096)
-            return json.loads(data.decode())
+            reply = json.loads(data.decode())
+            reply.setdefault("peer", peer["id"])
+            reply.setdefault("peer_addr", peer["addr"])
+            return reply
         except (OSError, ValueError) as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": str(exc), "peer": peer["id"],
+                    "peer_addr": peer["addr"]}
         finally:
             sock.close()
+
+    def _resolve_peer(self, peer_id: str | None) -> dict | None:
+        if peer_id is None:
+            return self.peers[0]
+        for peer in self.peers:
+            if peer["id"] == peer_id or peer["addr"] == peer_id:
+                return peer
+        return None
+
+    def peer_ids(self) -> list[str]:
+        return [p["id"] for p in self.peers]
 
     # -- DNS-SD view assembly -------------------------------------------------
     def _alive_locked(self, rec: Record, now: float) -> bool:
@@ -274,6 +313,7 @@ class RouteEngine:
                 "a_known": 0,
                 "pending_since": pending.get(instance),
                 "records": [],
+                "sources": [],
             }
             newest = srvs[0] if srvs else None
             chosen = None
@@ -311,12 +351,17 @@ class RouteEngine:
                                                      None, now)
             else:
                 entry["status"] = "pending"
+            entry["sources"] = sorted({r.source for r in srv_bucket.values()
+                                       if r.source and alive(r)})
             services.append(entry)
 
         return {
             "route_id": self.route_id,
             "local_addr": self.local_addr,
             "peer_addr": self.peer_addr,
+            "peers": [{"id": p["id"], "addr": p["addr"],
+                       "control_port": p["control_port"]}
+                      for p in self.peers],
             "now": now,
             "services": services,
             "stats": {
